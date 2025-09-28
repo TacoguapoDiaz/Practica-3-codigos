@@ -1,0 +1,89 @@
+from flask import Flask, request, jsonify
+from datetime import datetime
+import logging
+import threading # <- 1. Importamos threading
+
+app = Flask(__name__)
+
+# Silenciamos los logs de peticiones GET/POST para una terminal más limpia
+log = logging.getLogger('werkzeug')
+log.setLevel(logging.ERROR)
+
+# --- 2. AÑADIMOS UN LOCK PARA SEGURIDAD ENTRE HILOS ---
+# Esto previene que dos hilos modifiquen la lista de mensajes a la vez
+mensajes_lock = threading.Lock()
+# ---------------------------------------------------------
+
+# Lista para almacenar mensajes
+MAX_MENSAJES = 20
+mensajes = []
+
+@app.route("/")
+def index():
+    return "Servidor Flask del chat activo! Escribe en esta terminal para enviar mensajes."
+
+@app.route("/enviar", methods=["POST"])
+def enviar():
+    data = request.get_json()
+    if not data or "mensaje" not in data or "usuario" not in data:
+        return jsonify({"error": "Falta 'mensaje' o 'usuario'"}), 400
+
+    mensaje = {
+        "usuario": data["usuario"],
+        "mensaje": data["mensaje"],
+        "hora": datetime.now().strftime("%H:%M:%S")
+    }
+
+    # Usamos el lock para modificar la lista de forma segura
+    with mensajes_lock:
+        mensajes.append(mensaje)
+        if len(mensajes) > MAX_MENSAJES:
+            mensajes.pop(0)
+
+    print(f"[{mensaje['hora']}] {mensaje['usuario']}: {mensaje['mensaje']}")
+    return jsonify({"status": "ok", "servidor": f"Recibido: {mensaje['mensaje']}"})
+
+@app.route("/recibir", methods=["GET"])
+def recibir():
+    # Usamos el lock para leer la lista de forma segura
+    with mensajes_lock:
+        # Devolvemos una copia de la lista
+        return jsonify(list(mensajes))
+
+# --- 3. FUNCIÓN QUE EJECUTARÁ FLASK EN UN HILO ---
+def run_flask():
+    # Nota: debug=False es importante cuando se usan hilos de esta manera
+    app.run(host="0.0.0.0", port=5050, debug=False)
+# -------------------------------------------------
+
+if __name__ == "__main__":
+    # Creamos e iniciamos el hilo para Flask
+    flask_thread = threading.Thread(target=run_flask)
+    flask_thread.daemon = True # El hilo terminará cuando el programa principal lo haga
+    flask_thread.start()
+
+    print("Servidor iniciado. Escribe un mensaje y presiona Enter para enviar.")
+
+    # --- 4. HILO PRINCIPAL PARA LEER LA ENTRADA DEL SERVIDOR ---
+    while True:
+        try:
+            msg_servidor = input() # Espera a que el admin del servidor escriba algo
+            if msg_servidor:
+                mensaje = {
+                    "usuario": "Servidor", # El usuario será "Servidor"
+                    "mensaje": msg_servidor,
+                    "hora": datetime.now().strftime("%H:%M:%S")
+                }
+                
+                # Modificamos la lista de mensajes de forma segura
+                with mensajes_lock:
+                    mensajes.append(mensaje)
+                    if len(mensajes) > MAX_MENSAJES:
+                        mensajes.pop(0)
+                
+                print(f"[{mensaje['hora']}] {mensaje['usuario']}: {mensaje['mensaje']}")
+
+        except (KeyboardInterrupt, EOFError):
+            print("\nCerrando servidor...")
+            break
+# -------------------------------------------------------------
